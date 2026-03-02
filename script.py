@@ -3,9 +3,12 @@ import shutil
 import re
 import time
 
-# variables globales
+# Variables qui peuvent être changées
 
-manual = "modifier_manuellement" # nom du dossier où mettre les fichiers à traiter manuellement
+manual = "modifier_manuellement" # nom du dossier où mettre les fichiers à traiter manuellement.
+prefer_date_in_name = True # True : Priorité aux dates dans le nom / False : priorité à la date du fichier
+min_doc_number_len = 4 # Longueur minimum pour valider un nombre comme un numéro de facture (avec beaucoup d'autres conditions).
+verify_before_rename = False # Si sur true, demandera confirmation avant de renommer chaque fichier.
 
 # fonctions 
 
@@ -38,31 +41,35 @@ def has_letters(s):
 
 def get_fournisseur(file):
     fournisseur = ""
-    substrings_to_delete = ["facture", "fact", "_fa", "_et_", "opera", "opéra", "national", "delyon", "de_lyon", "ope", "op_lyon" "cb", "ttc", "iban", "rib", "invoice", "location", "document", "avoir", ".pdf"]
+    substrings_to_delete = ["facture", "fact", "_fa", "_et_", "opera", "opéra", "national", "delyon", "de_lyon", "ope", "op_lyon" "cb", "ttc", "iban", "rib", "invoice", "location", "document", "annulée", "annulee", "avoir", ".pdf"]
     file = file.replace("-", "_")
     file = file.replace(" ", "_")
     file = file.replace(".", "_")
-    for e in substrings_to_delete: # Nettoyage du string de base
+    for e in substrings_to_delete:
         file = re.sub(e, "", file, flags=re.IGNORECASE)
-    for i, c in enumerate(file): # on parse les groupes de mots en majuscules
+    for i, c in enumerate(file): # Méthode mots en majuscules
         prev_upper = (i - 1 >= 0) and (file[i - 1].isupper())
         next_upper = (i + 1 < len(file)) and file[i + 1].isupper()
         last_is_upper = len(fournisseur) > 0 and fournisseur[-1].isupper()
         if (c.isupper() and (prev_upper or next_upper)) or (c == "_" and last_is_upper):
             fournisseur += c
-    if fournisseur == "": # S'il y avait pas de mots en maj, alors on parse tous les mots
+    if fournisseur == "": # Méthode all words
         for i, c in enumerate(file):
             prev_letter = (i - 1 >= 0) and has_letters(file[i - 1])
             next_letter = (i + 1 < len(file)) and has_letters(file[i + 1])
             if has_letters(c) and (prev_letter or next_letter):
                 fournisseur += c
-    fournisseur = fournisseur.replace("_", " ").strip().replace(" ", "_")
+            else:
+                fournisseur += "_"
+    fournisseur = clearspaces(fournisseur)
     if fournisseur == "":
         return "FOURNISSEUR_INCONNU"
     return fournisseur.upper()
 
 def get_type(file):
-    if "fa" in file.lower() or "invoice" in file.lower():
+    if "fact" in file.lower() or "invoice" in file.lower():
+        if "annul" in file.lower():
+            return "FACTURE_ANNULEE"
         return "FACTURE"
     if "avoir" in file.lower():
         return "AVOIR"
@@ -72,10 +79,11 @@ def get_type(file):
         return "RIB"
     if "iban" in file.lower():
         return "IBAN"
-    # recherche regex pour un numéro de facture commençant par f
-    factureRegex = re.compile(r'f\d')
-    pattern = factureRegex.search(file.lower())
+    file = file.strip().replace(" ", "_").replace("-", "_").replace(".", "_")
+    factureRegex = re.compile(r'(F[ACT_]{0,4}[\d_]{5,20})')
+    pattern = factureRegex.search(file.upper())
     if pattern:
+        print("pattern found : " + pattern.group()) 
         return "FACTURE"
     return "TYPE_INCONNU"
 
@@ -84,12 +92,10 @@ def get_number(file):
     foundpattern = ""
     result = ""
     edited_file = file.replace("-", "_").replace(" ", "_")
-    # détection de pattern en regex
-    serialRegex = re.compile(r'(F.{0,5}[\d_]{5,20})')#|[\d_]{5,20}
+    serialRegex = re.compile(r'(F[ACT_]{0,4}[\d_]{5,20})')
     pattern = serialRegex.search(edited_file.upper())
     if pattern:
         foundpattern = clearspaces(pattern.group())
-    # détection de tous les chiffres présents 
     for c in edited_file:
         if c.isnumeric() or (c == "_" and chiffres != ""):
             chiffres += c
@@ -98,13 +104,11 @@ def get_number(file):
         result = chiffres
     else:
         result = foundpattern
-    if len(result) > 4:
+    if len(result) >= min_doc_number_len:
         return "N°" + result.upper()
-    # si rien
     return "NUMERO_INCONNU"
 
 def get_date(file):
-    # détection de pattern en regex
     year = "0000"
     month = "00"
     day = "00"
@@ -122,24 +126,24 @@ def get_date(file):
         year = foundpattern[4:8]
         month = foundpattern[2:4]
         day = foundpattern[0:2]
-    if not pattern: # on utilise la date de modification
-        file_path = os.path.join(path, file)
-        ti_m = os.path.getmtime(file_path)
-        m_ti = time.ctime(ti_m)
-        t_obj = time.strptime(m_ti)
-        T_stamp = time.strftime("%Y%m%d", t_obj)
-        year = T_stamp[0:4]
-        month = T_stamp[4:6]
-        day = T_stamp[6:8]
-    if year != "0000" and month != "00" and day != "00":
+    if year != "0000" and month != "00" and day != "00" and prefer_date_in_name:
         return "_".join([year, month, day])
-    return "DATE_INCONNUE"
+    file_path = os.path.join(path, file)
+    ti_m = os.path.getmtime(file_path)
+    m_ti = time.ctime(ti_m)
+    t_obj = time.strptime(m_ti)
+    T_stamp = time.strftime("%Y%m%d", t_obj)
+    year = T_stamp[0:4]
+    month = T_stamp[4:6]
+    day = T_stamp[6:8]
+    return "_".join([year, month, day])
 
 # Intro
 print("Entrez le chemin du dossier contenant les factures à trier (attention à ne pas se tromper).")
 path = input("Chemin : ")
-if path == "":
-    print("Erreur : Chemin spécifié vide.")
+if path == "" or not os.path.exists(path):
+    print("Erreur : Chemin spécifié erroné.")
+    print("Fin de l'opération.")
     exit()
 files_list = list_files(path)
 print("Le dossier pointé contient " + str(len(files_list)) + " fichiers.")
@@ -148,17 +152,17 @@ print("Le dossier pointé contient " + str(len(files_list)) + " fichiers.")
 ask = input("Créer une backup des fichiers ? (recommandé) (Y/n): ")
 if ask == "" or ask.lower == "y":
     print("Creation d'une backup")
-    newpath = os.path.join(path, "backup") # works on linux and windows
+    newpath = os.path.join(path, "backup")
     if not os.path.exists(newpath):
         os.makedirs(newpath)
     for file in files_list:
         print("Copying file " + file)
-        shutil.copy2(os.path.join(path, file), os.path.join(newpath, file)) # conserve timestamps
+        shutil.copy2(os.path.join(path, file), os.path.join(newpath, file))
     print("Backup terminée.")
 
 # Nettoyage des fichiers
 print("Identification et déplacement des fichiers non traitables dans le dossier '" + manual + "'...")
-manualpath = os.path.join(path, manual) # works on linux and windows
+manualpath = os.path.join(path, manual)
 if not os.path.exists(manualpath):
     os.makedirs(manualpath)
 for file in files_list:
@@ -179,7 +183,13 @@ for file in files_list:
     new_file_name = clearspaces(new_file_name) + ".pdf"
     print("File : " + file)
     print("Renamed : " + new_file_name + '\n')
-    # input("Continuer ?")
-    os.rename(os.path.join(path, file), os.path.join(path, new_file_name))
+    validate = ""
+    if verify_before_rename:
+        validate = input("Valider les modifications ? (Y/n)")
+    if validate == "" or validate.lower() == "y":
+        os.rename(os.path.join(path, file), os.path.join(path, new_file_name))
+        print("Modifications appliquée.")
+    else:
+        print("Modifications ignorées.")
 
 print("Opération terminée.")
